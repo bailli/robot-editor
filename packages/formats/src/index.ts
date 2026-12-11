@@ -271,6 +271,13 @@ export {
 export { endsAtRoom255, readRoom255Endings, withRoom255Ending } from "./endings.ts";
 export { hasLastingFires, readLastingFires, withLastingFires } from "./fires.ts";
 export {
+  type EpisodeNames,
+  episodeNameSlots,
+  episodeNamesProblem,
+  readEpisodeNames,
+  withEpisodeNames,
+} from "./episode-names.ts";
+export {
   type ConsoleObject,
   decodeConsoleString,
   readConsole,
@@ -415,6 +422,7 @@ export type {
   PatchResource,
   PatchWrite,
   PictureChange,
+  NamesChange,
   RoomChange,
   StartChange,
   TextChange,

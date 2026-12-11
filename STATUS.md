@@ -93,6 +93,7 @@ Files in `packages/formats/src`:
 | `music.ts`                   | MUSIC resources: instruments and pieces; copying pieces into another episode's                  |
 | `start.ts`                   | the room and cell an episode starts in, the rucksack's capacity, and patching them              |
 | `episode-flags.ts`           | the flags each episode's constructor sets (oracles that vanish, …), and patching them           |
+| `episode-names.ts`           | the episode's folder, high scores' file and saves' prefix (vtable +0x78 … +0x84), in place      |
 | `episode-methods.ts`         | rules by the episode vtable's methods: the backdrop room (mod 100, − 100), diagonal moves       |
 | `endings.ts`                 | which episodes room 255 ends (episode I's check made a mask), and patching it                   |
 | `fires.ts`                   | which episodes' fires burn until put out (the fire task's III check made a mask), and patching  |
@@ -250,9 +251,18 @@ Files in `packages/formats/src`:
   by itself). **Verified with the driver** (game test "the start screen shows a mod's
   texts and pictures"): new texts and a changed panel and button picture from a mod show
   on the start screen, the panel at (319, 103). The number and order of the episodes is
-  code. The episode's name block (Junior: `ROBOT Junior`, `ROBJUN`, `WINNERJ.ROB`, `SVJ`
-  at 0x47a7f8, returned by episode vtable +0x78 … +0x84) names the save folder (0x43aa27:
-  path + `\` + name, `SVJ` the saves' prefix) and the high scores, not the start screen.
+  code. The episode's name block (`episode-names.ts`; Junior: `ROBOT Junior`, `ROBJUN`,
+  `WINNERJ.ROB`, `SVJ` at 0x47a7f8, I–IV at 0x476c70, 0x477b30, 0x478a54, 0x4799dc) names
+  the files, not the start screen: vtable +0x78 … +0x84 are each `mov eax, imm32; ret`
+  (Junior 0x40e080 …). +0x78 is the episode's folder next to the game (0x43a9b0 builds
+  `.\<folder>\Saves\<file>`, 0x43aa27), +0x80 the high scores' file in it, +0x84 the
+  saved games' prefix (0x43aa5f), +0x7c the MUSIC resources' name (caller not traced;
+  left alone). The strings lie in slots padded to 4 bytes, the folder's up to the MUSIC
+  name (Junior 15 characters, I 7, II–IV 11); `withEpisodeNames` writes in place. The
+  game makes missing folders itself when writing (0x4318e0, every `\` of the path a
+  CreateDirectoryA, from 0x43ab8b); the installer ships `ROBOT Junior\Saves\WINNERJ.ROB`.
+  **Verified with the wrapper's trace** (ROBOT_TRACE): with Junior's names changed,
+  starting Junior reads `.\Die Inselbahn\Saves\INSEL.ROB`.
 
 ### Input, time and the driver
 
@@ -1755,7 +1765,9 @@ Supported:
   makes the lettering go), an image of the picture's size imported (nearest colours,
   transparent pixels the background), saved as PNG, "Original"; each one undo step,
   saved into the exe and the mod. The texts of other episodes' entries stay unwritable
-  (`textWriteProblem`)
+  (`textWriteProblem`). Below the preview, "Files": the episode's folder, high scores'
+  file and saves' prefix (`Editor.setNames`, mod kind `names`), so a fan episode keeps its
+  high scores and saved games apart from the original's
 - mods (see "The mod format"): "Open mod…" (or dropping a `.json`) opens a mod for the
   loaded exe, "Save mod" downloads the edits as one (named after the opened mod, else
   the exe); with a mod "Save exe" makes the exe from it at any time
@@ -2401,9 +2413,12 @@ with a mod, `saveMod`; "Open mod…", "Save mod"); **not yet** the proxy loader.
   15. `pictures` (key: PCXBITMAP id): `{ id, pcx }` (base64 of the PCX file) → the
       resource replaced, refused unless of the exe's picture's size and bits (the start
       screen's, see Resources).
+  16. `names` (key: episode): `{ episode, folder, highScores, saves }` →
+      `withEpisodeNames` (see The start screen in Resources; refused when applied if a
+      name is longer than its slot or not a file name).
 - **File:** one JSON file (`*.robotmod.json`) with `format` (1), `name`, `author`,
   `description`, `base` (`{ sha256 }`) and `changes` (`music`, `tileTypes`, `events`, `code`,
-  `dealer`, `copyTexts`, `texts`, `rooms`, `start`, `rucksack`, `flags`, `backdrop`, `moves`, `ending`, `fires`, `pictures`: arrays of the
+  `dealer`, `copyTexts`, `texts`, `rooms`, `start`, `rucksack`, `flags`, `backdrop`, `moves`, `ending`, `fires`, `pictures`, `names`: arrays of the
   changes above; a kind left out is empty). `base` is the sha256 of the whole
   pristine exe (the Windows version 2018, `reference/GameOfRobot.exe`); applying
   refuses any other exe. A changed room carries the original content it keeps (a fan

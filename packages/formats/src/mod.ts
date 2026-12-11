@@ -19,6 +19,7 @@
  *  13. ending     (episode)               room 255 ends the episode or not (withRoom255Ending)
  *  14. fires      (episode)               fires burn until put out or not (withLastingFires)
  *  15. pictures   (id)                    a PCXBITMAP replaced by one of its size (pictures.ts)
+ *  16. names      (episode)               its folder, high scores' file, saves' prefix (episode-names.ts)
  * copyTexts and texts share their keys: an entry is either copied or written. Copies read
  * the exe as kinds 1-4 left it, so the mod carries no text or music of the game's own.
  * Pieces come first, so the sounds of copied tile types and events find them. The event
@@ -41,6 +42,7 @@ import {
   withBackdropRule,
   withDiagonalMoves,
 } from "./episode-methods.ts";
+import { type EpisodeNames, withEpisodeNames } from "./episode-names.ts";
 import { fileOffset } from "./episode.ts";
 import {
   EVENT_IDS_END,
@@ -186,6 +188,10 @@ export interface PictureChange {
   pcx: Uint8Array;
 }
 
+export interface NamesChange extends EpisodeNames {
+  episode: number;
+}
+
 export interface ModChanges {
   music: readonly MusicChange[];
   tileTypes: readonly TileTypesChange[];
@@ -203,6 +209,7 @@ export interface ModChanges {
   ending: readonly EndingChange[];
   fires: readonly FiresChange[];
   pictures: readonly PictureChange[];
+  names: readonly NamesChange[];
 }
 
 export interface Mod {
@@ -255,6 +262,7 @@ export const NO_CHANGES: ModChanges = {
   ending: [],
   fires: [],
   pictures: [],
+  names: [],
 };
 
 /** A mod without changes for the given exe. */
@@ -309,6 +317,7 @@ export function checkMod(mod: Mod): void {
     ending,
     fires,
     pictures,
+    names,
   } = mod.changes;
   const keys = new Set<string>();
   const once = (key: string, where: string) => {
@@ -487,6 +496,16 @@ export function checkMod(mod: Mod): void {
     refusing(where, () => parsePcx(c.pcx));
     once(`picture ${c.id}`, where);
   });
+  names.forEach((c, i) => {
+    const where = `names[${i}] (episode ${c.episode})`;
+    episodeOk(c.episode, where);
+    need(
+      [c.folder, c.highScores, c.saves].every((n) => typeof n === "string"),
+      where,
+      "a name is not a string",
+    );
+    once(`names ${c.episode}`, where);
+  });
 }
 
 // --- applying -----------------------------------------------------------------------
@@ -553,6 +572,7 @@ function canonical(changes: ModChanges): ModChanges {
     ending: changes.ending.toSorted(byKeys((c) => c.episode)),
     fires: changes.fires.toSorted(byKeys((c) => c.episode)),
     pictures: changes.pictures.toSorted(byKeys((c) => c.id)),
+    names: changes.names.toSorted(byKeys((c) => c.episode)),
   };
 }
 
@@ -674,6 +694,10 @@ function build(image: PeImage, changes: ModChanges): Uint8Array {
   }
   for (const { episode, lasting } of changes.fires) {
     data = withLastingFires(parsePe(data), episode, lasting);
+  }
+  for (const { episode, ...names } of changes.names) {
+    const image = parsePe(data);
+    data = refusing(`names (episode ${episode})`, () => withEpisodeNames(image, episode, names));
   }
   return data;
 }
@@ -843,6 +867,7 @@ export function modJson(mod: Mod): string {
     ending,
     fires,
     pictures,
+    names,
   } = canonical(mod.changes);
   const file: Json = {
     format: MOD_FORMAT,
@@ -897,6 +922,12 @@ export function modJson(mod: Mod): string {
       ending: ending.map((c) => ({ episode: c.episode, room255: c.room255 })),
       fires: fires.map((c) => ({ episode: c.episode, lasting: c.lasting })),
       pictures: pictures.map((c) => ({ id: c.id, pcx: toBase64(c.pcx) })),
+      names: names.map((c) => ({
+        episode: c.episode,
+        folder: c.folder,
+        highScores: c.highScores,
+        saves: c.saves,
+      })),
     },
   };
   // arrays of numbers (the pairs) on one line each; strings hold no line breaks
@@ -1054,6 +1085,12 @@ export function parseMod(text: string): Mod {
       pictures: list("pictures", (o, w) => ({
         id: int(o["id"], `${w}.id`),
         pcx: fromBase64(string(o["pcx"], `${w}.pcx`), `${w}.pcx`),
+      })),
+      names: list("names", (o, w) => ({
+        episode: int(o["episode"], `${w}.episode`),
+        folder: string(o["folder"], `${w}.folder`),
+        highScores: string(o["highScores"], `${w}.highScores`),
+        saves: string(o["saves"], `${w}.saves`),
       })),
     },
   };

@@ -17,6 +17,7 @@ import {
   withBackdropRule,
   withDiagonalMoves,
 } from "../src/episode-methods.ts";
+import { readEpisodeNames, withEpisodeNames } from "../src/episode-names.ts";
 import { readEventTable, withEventEntries } from "../src/events.ts";
 import { hasLastingFires, withLastingFires } from "../src/fires.ts";
 import { Game } from "../src/game.ts";
@@ -68,6 +69,8 @@ const panel = (() => {
   const pixels = withFill(picture.pixels, picture.width, { x: 0, y: 0, w: 40, h: 20 }, 9);
   return pcxBytes({ ...picture, pixels });
 })();
+
+const juniorNames = { folder: "Die Inselbahn", highScores: "WINNERI.ROB", saves: "SVI" };
 
 const changes: ModChanges = {
   music: [],
@@ -127,6 +130,8 @@ const changes: ModChanges = {
   // Junior's fires burn until put out, as III's do
   fires: [{ episode: 0, lasting: true }],
   pictures: [{ id: 9005, pcx: panel }],
+  // Junior's files under other names
+  names: [{ episode: 0, ...juniorNames }],
 };
 
 /** Same resources (by type, name, language) and same bytes outside them. */
@@ -185,6 +190,7 @@ test("a mod applies its changes as the editing functions do, in the order of kin
   const picture = findResource(direct.resources, "PCXBITMAP", 9005);
   assert.ok(picture);
   direct = new Game(replaceResource(direct.image, picture, panel));
+  direct = new Game(withEpisodeNames(direct.image, 0, juniorNames));
   sameContent(modded.image, direct.image);
 
   expect(modded.episode(3).classes.typeOfClass.get(76)).toBe(0x59);
@@ -223,6 +229,7 @@ test("a mod applies its changes as the editing functions do, in the order of kin
     true,
   ]);
   expect(readDealer(modded.image, 1)).toEqual(dealer1);
+  expect(readEpisodeNames(modded.image, 0)).toEqual(juniorNames);
   for (const e of [0, 1, 2, 4]) {
     expect(modded.episode(e).rooms).toEqual(game.episode(e).rooms);
   }
@@ -247,6 +254,7 @@ test("compiled: byte writes in the tables and the start method, whole resources"
       [0x465e60, 0x20], // its stub in the padding of .text
       [0x4350bb, 9], // the fire task's episode check
       [0x465e80, 0x16], // its stub, after the room 255 one
+      [0x47a7f8, 0x28], // Junior's names
     ] as const;
     assert.ok(
       tables.some(([start, length]) => within(va, start, length) && within(end, start, length)),
@@ -307,6 +315,7 @@ test("the file: saving again gives the same file, in key order", () => {
   expect(json).toContain('"flags": "0x4801e946"');
   expect(json).toContain('"sound": "!ZISCH"');
   expect(loaded.changes.pictures).toEqual(changes.pictures);
+  expect(loaded.changes.names).toEqual(changes.names);
   // the mod carries no text of the game's own
   expect(json).not.toContain(game.texts(1210)?.entries.get(945)?.[0]?.slice(0, 20));
   // texts keep their brackets and spaces
@@ -460,6 +469,9 @@ test("refused: another exe, keys changed twice, bad values, broken files", () =>
     { pictures: [{ id: 9005, pcx: new Uint8Array(200) }] },
     { pictures: [{ id: 9999, pcx: panel }] },
     { pictures: [{ id: 9006, pcx: game.resource("PCXBITMAP", 9014).data }] },
+    // a folder longer than its slot, a name with a backslash (checked when applied)
+    { names: [{ episode: 1, folder: "ROBOT One", highScores: "WINNER1.ROB", saves: "SV1" }] },
+    { names: [{ episode: 0, folder: "a\\b", highScores: "WINNERJ.ROB", saves: "SVJ" }] },
     {
       code: [
         { va: 0x40b460, expect: new Uint8Array(4), bytes: new Uint8Array(4) },
