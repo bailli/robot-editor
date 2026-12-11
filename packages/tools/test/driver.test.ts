@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { describe, test } from "vitest";
 
 import {
+  BUTTON_BACKGROUND,
   type BackdropRule,
   CIRCUIT_PIECES,
   EVENT_TEXT,
@@ -24,19 +25,25 @@ import {
   NO_CHANGES,
   ORACLE_VANISHES_EAST,
   ORACLE_VANISHES_NORTH,
+  type Picture,
   ROOM_CELLS,
   ROOM_WIDTH,
   type Room,
   STAIRS_CLASS,
+  START_SCREEN_TEXTS,
   TRANSPARENT,
   applyMod,
   backdropRoom,
   emptyMod,
   eventTextsId,
+  findResource,
   kitChanges,
   kitExample,
   movedRecord,
   musicName,
+  parsePcx,
+  parseStartScreen,
+  pcxBytes,
   planKit,
   readEpisodeFlags,
   readEpisodeStart,
@@ -50,8 +57,12 @@ import {
   roomCircuit,
   shapePixels,
   slidingDoorCode,
+  startScreenEntry,
+  startScreenPictures,
+  startScreenVariants,
   withConsole,
   withExitMode,
+  withFill,
   withRoomScript,
 } from "@robot/formats";
 
@@ -1643,4 +1654,123 @@ describe.skipIf(!enabled || !built)(`the game through the proxy (${HINT})`, () =
       assert.deepEqual([carried.y, train.x, train.y], [13, carried.x, 13]);
     }, 120_000);
   }
+
+  test("the start screen shows a mod's texts and pictures", async () => {
+    const W = 640;
+    const menu = (exe: string | undefined) =>
+      withGame(exe, async (d) => {
+        await d.until(async () => (await d.status()).tick > 100); // the menu is up
+        await d.run(30);
+        return (await d.frame()).indices;
+      });
+    /** Where the picture lies in the frame (indices as in the file; `skip` = left out). */
+    const locate = (picture: Picture, frame: Uint8Array, skip?: number) => {
+      for (let y = 0; y + picture.height <= frame.length / W; y++) {
+        for (let x = 0; x + picture.width <= W; x++) {
+          const same = (r: number) =>
+            Array.from(
+              { length: picture.width },
+              (_, c) => picture.pixels[r * picture.width + c],
+            ).every((v, c) => v === skip || v === frame[(y + r) * W + x + c]);
+          if (same(0) && same(picture.height - 1) && same(picture.height >> 1)) return { x, y };
+        }
+      }
+      return undefined;
+    };
+    /** The frame's pixels of a rectangle. */
+    const area = (frame: Uint8Array, at: { x: number; y: number }, w: number, h: number) =>
+      Array.from({ length: h }, (_, r) => [
+        ...frame.slice((at.y + r) * W + at.x, (at.y + r) * W + at.x + w),
+      ]);
+
+    const { panel, button } = startScreenPictures(game.image, 0);
+    const pcx = (id: number) =>
+      parsePcx(findResource(game.resources, "PCXBITMAP", id)?.data ?? new Uint8Array());
+    const [panelPcx, buttonPcx] = [pcx(panel), pcx(button)];
+    // the pictures are drawn 1:1 with their file's indices (the menu's palette), a
+    // button's colour 16 (its pink background) left out
+    const [panelFill, buttonFill] = [
+      { x: 0, y: 0, w: 100, h: 40 },
+      { x: 34, y: 16, w: buttonPcx.width, h: buttonPcx.height }, // the "Junior" lettering
+    ];
+    const fillColour = 6;
+    const panelNew = withFill(panelPcx.pixels, panelPcx.width, panelFill, fillColour);
+    const buttonNew = withFill(buttonPcx.pixels, buttonPcx.width, buttonFill, BUTTON_BACKGROUND);
+
+    const text = parseStartScreen(
+      game.texts(START_SCREEN_TEXTS.de)?.entries.get(startScreenEntry(0)) ?? [],
+    );
+    assert.ok(text);
+    const variants = startScreenVariants({
+      ...text,
+      title: "ROBOT Inselbahn",
+      description: [
+        "Eine Inselbahn mit vielen",
+        "Schienen, Weichen und Zügen.",
+        "Bring den Zug ans Ziel.",
+      ],
+      button: "Die Inselbahn",
+    });
+    const mod: Mod = {
+      ...emptyMod(game.image.data),
+      changes: {
+        ...NO_CHANGES,
+        // the game picks the language itself: both
+        texts: Object.values(START_SCREEN_TEXTS).map((resource) => ({
+          resource,
+          entry: startScreenEntry(0),
+          variants,
+        })),
+        pictures: [
+          { id: panel, pcx: pcxBytes({ ...panelPcx, pixels: panelNew }) },
+          { id: button, pcx: pcxBytes({ ...buttonPcx, pixels: buttonNew }) },
+        ],
+      },
+    };
+
+    const before = await menu(undefined);
+    const after = await withModExe(game, mod, menu);
+
+    // the panel: the picture's place found in the original, the new picture there
+    const panelAt = locate(panelPcx, before);
+    assert.ok(panelAt, "the original panel picture is in the frame");
+    assert.deepEqual(
+      area(after, panelAt, panelPcx.width, panelPcx.height),
+      Array.from({ length: panelPcx.height }, (_, r) => [
+        ...panelNew.slice(r * panelPcx.width, (r + 1) * panelPcx.width),
+      ]),
+    );
+    assert.equal(area(after, panelAt, 1, 1)[0]?.[0], fillColour, "the filled rectangle");
+    assert.notEqual(before[panelAt.y * W + panelAt.x], fillColour);
+
+    // the panel's head (the title, 20 pixels above the picture) and the description
+    // (below it) hold other pixels
+    const head = (frame: Uint8Array) =>
+      area(frame, { x: panelAt.x, y: panelAt.y - 20 }, panelPcx.width, 20);
+    const below = (frame: Uint8Array) =>
+      area(frame, { x: panelAt.x, y: panelAt.y + panelPcx.height }, panelPcx.width, 60);
+    assert.notDeepEqual(head(after), head(before));
+    assert.notDeepEqual(below(after), below(before));
+
+    // the button: its picture (colour 16 left out) found in the original; above the
+    // lettering unchanged, the lettering's area now holds other pixels (the background
+    // and the button's new line of text)
+    const buttonAt = locate(buttonPcx, before, BUTTON_BACKGROUND);
+    assert.ok(buttonAt, "the original button picture is in the frame");
+    assert.deepEqual(
+      area(after, buttonAt, buttonPcx.width, buttonFill.y),
+      area(before, buttonAt, buttonPcx.width, buttonFill.y),
+      "the button above its lettering",
+    );
+    const lettering = { x: buttonAt.x + buttonFill.x, y: buttonAt.y + buttonFill.y };
+    assert.notDeepEqual(
+      area(after, lettering, buttonPcx.width - buttonFill.x, buttonPcx.height - buttonFill.y),
+      area(before, lettering, buttonPcx.width - buttonFill.x, buttonPcx.height - buttonFill.y),
+    );
+    // the other episodes' buttons are as before
+    assert.deepEqual(
+      area(after, { x: buttonAt.x, y: buttonAt.y + 40 }, 200, 150),
+      area(before, { x: buttonAt.x, y: buttonAt.y + 40 }, 200, 150),
+    );
+  }, 120_000);
 });

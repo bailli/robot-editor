@@ -414,12 +414,40 @@ export type {
   MusicChange,
   PatchResource,
   PatchWrite,
+  PictureChange,
   RoomChange,
   StartChange,
   TextChange,
   TileTypesChange,
 } from "./mod.ts";
 export { sha256 } from "./sha256.ts";
+export {
+  PcxFormatError,
+  indexedPixels,
+  parsePcx,
+  pcxBytes,
+  pixelsProblem,
+  samePixels,
+  withArea,
+  withFill,
+  withPixels,
+} from "./pictures.ts";
+export type { Picture, PixelArea } from "./pictures.ts";
+export {
+  BUTTON_BACKGROUND,
+  BUTTON_LINE,
+  DESCRIPTION_LINES,
+  MENU_COLOURS,
+  PANEL_LINE,
+  START_SCREEN_TEXTS,
+  descriptionLines,
+  parseStartScreen,
+  startScreenEntry,
+  startScreenPictures,
+  startScreenProblem,
+  startScreenVariants,
+} from "./start-screen.ts";
+export type { StartScreenLanguage, StartScreenText } from "./start-screen.ts";
 export {
   KITS,
   kitChanges,

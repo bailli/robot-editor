@@ -34,7 +34,8 @@ import {
   parseMod,
 } from "../src/mod.ts";
 import { type PeImage, readVa } from "../src/pe.ts";
-import { readResources } from "../src/resources.ts";
+import { parsePcx, pcxBytes, withFill } from "../src/pictures.ts";
+import { findResource, readResources, replaceResource } from "../src/resources.ts";
 import { ROOM_WIDTH, type Room } from "../src/scene.ts";
 import { readEpisodeStart, readRucksack, withEpisodeStart, withRucksack } from "../src/start.ts";
 import { withTextEntry } from "../src/texts.ts";
@@ -59,6 +60,13 @@ const room300: Room = { ...game.room(3, 3), id: 300 };
 const dealer1: Dealer = (() => {
   const goods = readDealer(game.image, 1)?.goods.slice(0, 6) ?? [];
   return { goods: goods.with(0, { classId: 0x20, state: 0, price: 99 }), most: 6 };
+})();
+
+/** Junior's panel picture on the start screen with its top left corner filled with colour 9. */
+const panel = (() => {
+  const picture = parsePcx(game.resource("PCXBITMAP", 9005).data);
+  const pixels = withFill(picture.pixels, picture.width, { x: 0, y: 0, w: 40, h: 20 }, 9);
+  return pcxBytes({ ...picture, pixels });
 })();
 
 const changes: ModChanges = {
@@ -118,6 +126,7 @@ const changes: ModChanges = {
   ending: [{ episode: 2, room255: true }],
   // Junior's fires burn until put out, as III's do
   fires: [{ episode: 0, lasting: true }],
+  pictures: [{ id: 9005, pcx: panel }],
 };
 
 /** Same resources (by type, name, language) and same bytes outside them. */
@@ -173,6 +182,9 @@ test("a mod applies its changes as the editing functions do, in the order of kin
   direct = new Game(withDiagonalMoves(direct.image, 0, true));
   direct = new Game(withRoom255Ending(direct.image, 2, true));
   direct = new Game(withLastingFires(direct.image, 0, true));
+  const picture = findResource(direct.resources, "PCXBITMAP", 9005);
+  assert.ok(picture);
+  direct = new Game(replaceResource(direct.image, picture, panel));
   sameContent(modded.image, direct.image);
 
   expect(modded.episode(3).classes.typeOfClass.get(76)).toBe(0x59);
@@ -246,6 +258,7 @@ test("compiled: byte writes in the tables and the start method, whole resources"
     "CRUNCHED/1306",
     "CRUNCHED/1310",
     "CRUNCHED/1320",
+    "PCXBITMAP/9005",
     "SCENE/1304",
     "SHAPES/1302",
   ]);
@@ -293,6 +306,7 @@ test("the file: saving again gives the same file, in key order", () => {
   expect(json).toContain("[32, 0, 99]");
   expect(json).toContain('"flags": "0x4801e946"');
   expect(json).toContain('"sound": "!ZISCH"');
+  expect(loaded.changes.pictures).toEqual(changes.pictures);
   // the mod carries no text of the game's own
   expect(json).not.toContain(game.texts(1210)?.entries.get(945)?.[0]?.slice(0, 20));
   // texts keep their brackets and spaces
@@ -442,6 +456,10 @@ test("refused: another exe, keys changed twice, bad values, broken files", () =>
         { resource: 1310, entry: 5000, variants: [Array(400).fill("x".repeat(200)).join("\n")] },
       ],
     },
+    // not a PCX; a picture the exe lacks; another size than the exe's (checked when applied)
+    { pictures: [{ id: 9005, pcx: new Uint8Array(200) }] },
+    { pictures: [{ id: 9999, pcx: panel }] },
+    { pictures: [{ id: 9006, pcx: game.resource("PCXBITMAP", 9014).data }] },
     {
       code: [
         { va: 0x40b460, expect: new Uint8Array(4), bytes: new Uint8Array(4) },

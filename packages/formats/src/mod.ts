@@ -18,6 +18,7 @@
  *  12. moves      (episode)               diagonal moves or not (withDiagonalMoves)
  *  13. ending     (episode)               room 255 ends the episode or not (withRoom255Ending)
  *  14. fires      (episode)               fires burn until put out or not (withLastingFires)
+ *  15. pictures   (id)                    a PCXBITMAP replaced by one of its size (pictures.ts)
  * copyTexts and texts share their keys: an entry is either copied or written. Copies read
  * the exe as kinds 1-4 left it, so the mod carries no text or music of the game's own.
  * Pieces come first, so the sounds of copied tile types and events find them. The event
@@ -28,7 +29,7 @@
  *
  * The file is JSON: format, name, author, description, base { sha256 }, changes with one
  * array per kind; code and flags as hex strings, the dealer's goods as [class, state, price], rooms
- * as base64 of serializeRoom (null removes).
+ * as base64 of serializeRoom (null removes), pictures as base64 of their PCX file.
  */
 import { TILE_TYPES } from "./classes.ts";
 import { type Dealer, dealerProblem, withDealer } from "./dealer.ts";
@@ -52,6 +53,7 @@ import {
 import { withLastingFires } from "./fires.ts";
 import { EPISODES, Game } from "./game.ts";
 import { DIRECTORY_RESOURCE, type PeImage, parsePe } from "./pe.ts";
+import { PcxFormatError, parsePcx } from "./pictures.ts";
 import { findResource, readResources, replaceResource } from "./resources.ts";
 import {
   ROOM_HEIGHT,
@@ -177,6 +179,13 @@ export interface FiresChange {
   lasting: boolean;
 }
 
+export interface PictureChange {
+  /** The PCXBITMAP resource's id (e.g. a start screen picture, start-screen.ts). */
+  id: number;
+  /** The PCX file: of the size and bits of the exe's (the palette is the file's). */
+  pcx: Uint8Array;
+}
+
 export interface ModChanges {
   music: readonly MusicChange[];
   tileTypes: readonly TileTypesChange[];
@@ -193,6 +202,7 @@ export interface ModChanges {
   moves: readonly MovesChange[];
   ending: readonly EndingChange[];
   fires: readonly FiresChange[];
+  pictures: readonly PictureChange[];
 }
 
 export interface Mod {
@@ -244,6 +254,7 @@ export const NO_CHANGES: ModChanges = {
   moves: [],
   ending: [],
   fires: [],
+  pictures: [],
 };
 
 /** A mod without changes for the given exe. */
@@ -264,7 +275,11 @@ function refusing<T>(where: string, make: () => T): T {
   try {
     return make();
   } catch (error) {
-    if (error instanceof RangeError || error instanceof SceneFormatError)
+    if (
+      error instanceof RangeError ||
+      error instanceof SceneFormatError ||
+      error instanceof PcxFormatError
+    )
       need(false, where, error.message);
     throw error;
   }
@@ -293,6 +308,7 @@ export function checkMod(mod: Mod): void {
     moves,
     ending,
     fires,
+    pictures,
   } = mod.changes;
   const keys = new Set<string>();
   const once = (key: string, where: string) => {
@@ -465,6 +481,12 @@ export function checkMod(mod: Mod): void {
     need(typeof c.lasting === "boolean", where, "lasting is not true or false");
     once(`fires ${c.episode}`, where);
   });
+  pictures.forEach((c, i) => {
+    const where = `pictures[${i}] (${c.id})`;
+    need(isInt(c.id, 0, 0xffff), where, "bad id");
+    refusing(where, () => parsePcx(c.pcx));
+    once(`picture ${c.id}`, where);
+  });
 }
 
 // --- applying -----------------------------------------------------------------------
@@ -530,6 +552,7 @@ function canonical(changes: ModChanges): ModChanges {
     moves: changes.moves.toSorted(byKeys((c) => c.episode)),
     ending: changes.ending.toSorted(byKeys((c) => c.episode)),
     fires: changes.fires.toSorted(byKeys((c) => c.episode)),
+    pictures: changes.pictures.toSorted(byKeys((c) => c.id)),
   };
 }
 
@@ -617,6 +640,18 @@ function build(image: PeImage, changes: ModChanges): Uint8Array {
     const set = changes.rooms.filter((r) => r.episode === episode);
     const rooms = withRoomChanges(game.episode(episode).rooms, set);
     game = new Game(refusing(`rooms (episode ${episode})`, () => game.withScene(episode, rooms)));
+  }
+  for (const c of changes.pictures) {
+    const where = `pictures (${c.id})`;
+    const resource = findResource(game.resources, "PCXBITMAP", c.id);
+    need(resource !== undefined, where, "no such picture");
+    const [old, now] = [parsePcx(resource.data), parsePcx(c.pcx)];
+    need(
+      old.width === now.width && old.height === now.height && old.bits === now.bits,
+      where,
+      `${now.width} × ${now.height}, ${now.bits} bits; the exe's is ${old.width} × ${old.height}, ${old.bits} bits`,
+    );
+    game = new Game(replaceResource(game.image, resource, c.pcx));
   }
   let data = game.image.data;
   for (const { episode, ...start } of changes.start) {
@@ -807,6 +842,7 @@ export function modJson(mod: Mod): string {
     moves,
     ending,
     fires,
+    pictures,
   } = canonical(mod.changes);
   const file: Json = {
     format: MOD_FORMAT,
@@ -860,6 +896,7 @@ export function modJson(mod: Mod): string {
       moves: moves.map((c) => ({ episode: c.episode, diagonal: c.diagonal })),
       ending: ending.map((c) => ({ episode: c.episode, room255: c.room255 })),
       fires: fires.map((c) => ({ episode: c.episode, lasting: c.lasting })),
+      pictures: pictures.map((c) => ({ id: c.id, pcx: toBase64(c.pcx) })),
     },
   };
   // arrays of numbers (the pairs) on one line each; strings hold no line breaks
@@ -1014,6 +1051,10 @@ export function parseMod(text: string): Mod {
         need(typeof o["lasting"] === "boolean", `${w}.lasting`, "not true or false");
         return { episode: int(o["episode"], `${w}.episode`), lasting: o["lasting"] };
       }),
+      pictures: list("pictures", (o, w) => ({
+        id: int(o["id"], `${w}.id`),
+        pcx: fromBase64(string(o["pcx"], `${w}.pcx`), `${w}.pcx`),
+      })),
     },
   };
   checkMod(mod);
