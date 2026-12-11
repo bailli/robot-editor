@@ -96,6 +96,8 @@ Files in `packages/formats/src`:
 | `episode-methods.ts`         | rules by the episode vtable's methods: the backdrop room (mod 100, − 100), diagonal moves       |
 | `endings.ts`                 | which episodes room 255 ends (episode I's check made a mask), and patching it                   |
 | `fires.ts`                   | which episodes' fires burn until put out (the fire task's III check made a mask), and patching  |
+| `pictures.ts`                | PCXBITMAP pictures (PCX, 4 or 8 bits): reader and writer, areas, fills, images to its palette   |
+| `start-screen.ts`            | the start screen: an episode's button and panel texts (9900/9901) and its two pictures          |
 | `console.ts`                 | the game's command console always on (two bytes), for "Test in game"; its objects' names        |
 | `script.ts`                  | compiled room scripts: reader, disassembler, compiler, the game's keywords and constants        |
 | `script-docs.ts`             | what the script functions and variables do, how scripts and events run                          |
@@ -217,6 +219,40 @@ Files in `packages/formats/src`:
   (the shipped exe has it, so system info says "embedded"); it must export
   `R32Version` returning exactly 0x132 and `R32DateTime`, and serves only resources the
   exe lacks (handle 0x4c5d78, after the exe's 0x4c5d74).
+- **The start screen** (`start-screen.ts`, the game's first window, where an episode is
+  picked): a button per episode (a picture with the "ROBOT …" lettering in it and a line
+  of text below) and the panel of the selected one (bars, title lines, a 300 × 120
+  picture, the description). Its texts are `9900` (German) and `9901` (English), loaded
+  at 0x43d043 into 0x51bfd4/0x51bfd8 and picked by the language index 0x4c5d84. Entry
+  1000 + episode: variant 0 is the panel, lines ending in `\`: `I5:` a bar of colour I,
+  5 pixels high; `+^=Jo:ROBOT I` the title, bold and centred, on colour J in letters of
+  colour o; `=Jo:…` a second title line (all but Junior); the bar again; `@` the
+  picture; then the description. Colours are letters A–P (upper case background, lower
+  case letters) for the menu palette's 0–15 (the panels' PCX header: Junior and I orange
+  bars and red titles, II green, III purple, IV olive; all yellow letters). Variant 1 is
+  the button's line (0x43e71f); Junior has none, its picture holds two lines of
+  lettering. All ten originals follow this layout (`parseStartScreen` reads them,
+  `startScreenVariants` writes them back unchanged). A panel line holds 37 characters, the
+  button's line 27; the originals' descriptions have up to 8 lines (III and IV English):
+  **verified with the driver** a 9th still fits, touching the panel's bottom, a 10th is cut
+  off by the footer. 2001–2003 are the info pages. The pictures are `PCXBITMAP`
+  resources (loader 0x4309c0: PCX version 5, run-length encoded, one plane of 4 bits
+  with the 16 colours in the header or 8 bits with 256 after the pixels), in tables of
+  {id, handle} pairs from 0x482a38: the panels 9005–9009 at 0x482aa8 + 8 × episode, the
+  buttons' slots laid out in code (0x43d310: seven slots of 0x1c bytes at menu +0x6d0,
+  the selection at +0x6cc; slot n's picture entry written at 0x43d3c4…, +0x6e8 + 0x1c ×
+  n): Junior 9018, I–IV 9014–9017; a click passes the slot index on as the episode
+  number (0x4013e0, message 0x408). The game draws a picture 1:1 by palette index (the
+  menu palette; it differs from the episodes' in a few colours, so a room's pixels keep
+  their indices, not their colours), a button's colour 16 (pink) left out. The originals
+  are crops of rooms, the buttons 2 × 2⅔ cells and the lettering. `parsePcx`/`pcxBytes`
+  write all 27 back byte for byte (a run stops at the row's last pixel, the padding goes
+  by itself). **Verified with the driver** (game test "the start screen shows a mod's
+  texts and pictures"): new texts and a changed panel and button picture from a mod show
+  on the start screen, the panel at (319, 103). The number and order of the episodes is
+  code. The episode's name block (Junior: `ROBOT Junior`, `ROBJUN`, `WINNERJ.ROB`, `SVJ`
+  at 0x47a7f8, returned by episode vtable +0x78 … +0x84) names the save folder (0x43aa27:
+  path + `\` + name, `SVJ` the saves' prefix) and the high scores, not the start screen.
 
 ### Input, time and the driver
 
@@ -1709,6 +1745,17 @@ Supported:
   paints with it; prices typed, goods moved, removed (at least 5) or added (the current
   tile, up to the table's size), "Original goods"; each change one undo step (patched
   in place: focus stays, Tab goes on); saved into the exe and the mod (`dealer`)
+- the episode's start screen (tab Episode, `start-screen-view.ts`; mod kinds `texts` for
+  9900/9901 entry 1000 + episode and `pictures`): by language the title, a second line,
+  the button's line, the description (lines longer than 37 characters broken at spaces)
+  and the colours of the bars, the title and its letters, with a rough preview of the
+  button and the panel; "Apply", "Original". The two pictures (panel and button): an
+  area of the picture filled with the shown room as drawn from a cell on ("From room",
+  `Editor.pictureFromRoom`) or with a colour ("Fill"; the button's background colour 16
+  makes the lettering go), an image of the picture's size imported (nearest colours,
+  transparent pixels the background), saved as PNG, "Original"; each one undo step,
+  saved into the exe and the mod. The texts of other episodes' entries stay unwritable
+  (`textWriteProblem`)
 - mods (see "The mod format"): "Open mod…" (or dropping a `.json`) opens a mod for the
   loaded exe, "Save mod" downloads the edits as one (named after the opened mod, else
   the exe); with a mod "Save exe" makes the exe from it at any time
@@ -2351,9 +2398,12 @@ with a mod, `saveMod`; "Open mod…", "Save mod"); **not yet** the proxy loader.
       Endings; the episodes share one mask).
   14. `fires` (key: episode, Junior to III): `{ episode, lasting }` → `withLastingFires`
       (see Fire & bucket; the episodes share one mask, IV is refused: its own path).
+  15. `pictures` (key: PCXBITMAP id): `{ id, pcx }` (base64 of the PCX file) → the
+      resource replaced, refused unless of the exe's picture's size and bits (the start
+      screen's, see Resources).
 - **File:** one JSON file (`*.robotmod.json`) with `format` (1), `name`, `author`,
   `description`, `base` (`{ sha256 }`) and `changes` (`music`, `tileTypes`, `events`, `code`,
-  `dealer`, `copyTexts`, `texts`, `rooms`, `start`, `rucksack`, `flags`, `backdrop`, `moves`, `ending`, `fires`: arrays of the
+  `dealer`, `copyTexts`, `texts`, `rooms`, `start`, `rucksack`, `flags`, `backdrop`, `moves`, `ending`, `fires`, `pictures`: arrays of the
   changes above; a kind left out is empty). `base` is the sha256 of the whole
   pristine exe (the Windows version 2018, `reference/GameOfRobot.exe`); applying
   refuses any other exe. A changed room carries the original content it keeps (a fan
@@ -2717,7 +2767,8 @@ Roughly by value for the editor.
    table), messages 200/201 added by two classes, codes formatted by 0x41d2c0/0x40ff80, and
    four describe methods that depend on game flags/options.
 8. **Not decoded at all:** the fields of MUSIC's instruments (OPL operator settings)
-   and pieces beyond what copying needs (see Resources), PCXBITMAP resources.
+   and pieces beyond what copying needs (see Resources). The info pages' and frames'
+   PCXBITMAP pictures are read but not offered in the editor.
 
 ## Limits and what is shared between episodes
 
