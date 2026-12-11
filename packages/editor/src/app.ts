@@ -715,6 +715,21 @@ export class App {
     resetText: (language) => {
       this.editEpisode(() => this.need().resetStartScreenText(this.episode, this.roomId, language));
     },
+    names: (names) => {
+      try {
+        this.need().setNames(this.episode, this.roomId, names);
+      } catch (error) {
+        this.setStatus(`Cannot write the episode's file names: ${message(error)}`, true);
+        return false;
+      }
+      this.refreshEpisodeTab();
+      this.refreshButtons();
+      this.setStatus("The episode's file names written");
+      return true;
+    },
+    resetNames: () => {
+      this.editEpisode(() => this.need().resetNames(this.episode, this.roomId));
+    },
     fromRoom: (id, from, at) => {
       this.editEpisode(() => this.need().pictureFromRoom(this.episode, this.roomId, id, from, at));
     },
@@ -3274,6 +3289,10 @@ export class App {
           startScreenEntry(this.episode),
           startScreenVariants(text),
         ),
+      names: editor.names(this.episode),
+      namesEdited: editor.isNamesEdited(this.episode),
+      namesProblem: (names) => editor.namesProblem(this.episode, names),
+      namesMost: editor.namesMost(this.episode),
       panel,
       button: picture(pictures.button),
       palette: panel.picture.palette.slice(0, 16),
@@ -3286,7 +3305,8 @@ export class App {
       panel.edited ||
       editor.isPictureEdited(pictures.button) ||
       editor.isStartScreenTextEdited(this.episode, "de") ||
-      editor.isStartScreenTextEdited(this.episode, "en");
+      editor.isStartScreenTextEdited(this.episode, "en") ||
+      editor.isNamesEdited(this.episode);
     const dealer = editor.dealer(this.episode);
     const dealerEdited = editor.isDealerEdited(this.episode);
     const settingsEdited =

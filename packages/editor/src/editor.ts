@@ -16,6 +16,7 @@ import {
   EVENT_TEXT,
   EXIT_CELL,
   type EpisodeClasses,
+  type EpisodeNames,
   type EpisodeStart,
   type EventChange,
   type ExitMode,
@@ -65,6 +66,8 @@ import {
   dealerCapacity,
   encodeCp437,
   endsAtRoom255,
+  episodeNameSlots,
+  episodeNamesProblem,
   eventTableLength,
   eventTextsId,
   exitMode,
@@ -88,6 +91,7 @@ import {
   readDealer,
   readDiagonalMoves,
   readEpisodeFlags,
+  readEpisodeNames,
   readEpisodeStart,
   readEventTable,
   readRucksack,
@@ -126,6 +130,7 @@ import {
   withDealer,
   withDiagonalMoves,
   withEpisodeFlags,
+  withEpisodeNames,
   withEpisodeStart,
   withExitMode,
   withFill,
@@ -211,6 +216,8 @@ export interface Edit {
   ending?: { before: boolean; after: boolean };
   /** Whether the episode's fires burn until put out, before and after. */
   fires?: { before: boolean; after: boolean };
+  /** The episode's folder, high scores' file and saves' prefix, before and after. */
+  names?: { before: EpisodeNames; after: EpisodeNames };
   /** A picture (PCXBITMAP id) before and after (the start screen's). */
   picture?: { id: number; before: Picture; after: Picture };
   /** What the base adds to the exe as loaded, and the edited texts, before and after. */
@@ -608,6 +615,7 @@ export class Editor {
   private readonly diagonals = new Map<number, boolean>();
   private readonly endings = new Map<number, boolean>();
   private readonly lastingFires = new Map<number, boolean>();
+  private readonly episodeNames = new Map<number, EpisodeNames>();
   /** Edited pictures by PCXBITMAP id, and the exe's as read. */
   private readonly pictures = new Map<number, Picture>();
   private readonly basePictures = new Map<number, Picture>();
@@ -647,7 +655,7 @@ export class Editor {
       return;
     }
     const { music, tileTypes, events, code, copyTexts, start, rooms, texts, dealer } = mod.changes;
-    const { rucksack, flags, backdrop, moves, ending, fires, pictures } = mod.changes;
+    const { rucksack, flags, backdrop, moves, ending, fires, pictures, names } = mod.changes;
     if (mod.base !== this.pristineHash) throw new ModError("base: the mod is for another exe");
     this.mod = { name: mod.name, author: mod.author, description: mod.description };
     this.modded = true;
@@ -682,6 +690,11 @@ export class Editor {
     for (const c of moves) this.diagonals.set(c.episode, c.diagonal);
     for (const c of ending) this.endings.set(c.episode, c.room255);
     for (const c of fires) this.lastingFires.set(c.episode, c.lasting);
+    for (const { episode, ...given } of names) {
+      const problem = episodeNamesProblem(this.game.image, episode, given);
+      if (problem) throw new RangeError(`episode ${episode}'s names: ${problem}`);
+      this.episodeNames.set(episode, given);
+    }
     for (const { id, pcx } of pictures) {
       const picture = parsePcx(pcx);
       const base = this.basePicture(id);
@@ -1965,6 +1978,49 @@ export class Editor {
     return lasting !== undefined && lasting !== hasLastingFires(this.game.image, episode);
   }
 
+  /** The episode's folder, high scores' file and saves' prefix, as edited (episode-names.ts). */
+  names(episode: number): EpisodeNames {
+    return this.episodeNames.get(episode) ?? readEpisodeNames(this.game.image, episode);
+  }
+
+  /** Why the episode cannot have these names, undefined if it can. */
+  namesProblem(episode: number, names: EpisodeNames): string | undefined {
+    return episodeNamesProblem(this.game.image, episode, names);
+  }
+
+  /**
+   * Gives the episode other names for its folder, high scores and saves; one undo step
+   * (shown in room `room`). Throws a RangeError for names the exe cannot hold.
+   */
+  setNames(episode: number, room: number, names: EpisodeNames): Edit | undefined {
+    this.endStroke();
+    const problem = this.namesProblem(episode, names);
+    if (problem) throw new RangeError(problem);
+    const before = this.names(episode);
+    if (sameNames(before, names)) return undefined;
+    return this.commitEpisode({ episode, room, names: { before, after: { ...names } } });
+  }
+
+  /** The episode's names back to the exe's; one undo step. */
+  resetNames(episode: number, room: number): Edit | undefined {
+    return this.setNames(episode, room, readEpisodeNames(this.game.image, episode));
+  }
+
+  /** The characters each name's slot holds. */
+  namesMost(episode: number): Record<keyof EpisodeNames, number> {
+    const slots = episodeNameSlots(this.game.image, episode);
+    return {
+      folder: slots.folder.most,
+      highScores: slots.highScores.most,
+      saves: slots.saves.most,
+    };
+  }
+
+  isNamesEdited(episode: number): boolean {
+    const names = this.episodeNames.get(episode);
+    return names !== undefined && !sameNames(names, readEpisodeNames(this.game.image, episode));
+  }
+
   /** The PCXBITMAP ids of the episode's panel and button pictures on the start screen. */
   startScreenPictures(episode: number): { panel: number; button: number } {
     return startScreenPictures(this.game.image, episode);
@@ -2158,7 +2214,15 @@ export class Editor {
   private commitEpisode(
     edit: Pick<
       Edit,
-      "episode" | "room" | "rucksack" | "flags" | "backdrop" | "diagonal" | "ending" | "fires"
+      | "episode"
+      | "room"
+      | "rucksack"
+      | "flags"
+      | "backdrop"
+      | "diagonal"
+      | "ending"
+      | "fires"
+      | "names"
     >,
   ): Edit {
     const step: Edit = { ...edit, layer: "base", changes: [] };
@@ -2978,6 +3042,9 @@ export class Editor {
     const pictures = [...this.pictures]
       .filter(([id]) => this.isPictureEdited(id))
       .map(([id, picture]) => ({ id, pcx: pcxBytes(picture) }));
+    const names = [...this.episodeNames]
+      .filter(([episode]) => this.isNamesEdited(episode))
+      .map(([episode, given]) => ({ episode, ...given }));
     const mod: Mod = {
       ...this.mod,
       base: this.pristineHash,
@@ -2998,6 +3065,7 @@ export class Editor {
         ending,
         fires,
         pictures,
+        names,
       },
     };
     checkMod(mod);
@@ -3074,6 +3142,9 @@ export class Editor {
     }
     for (const [episode, lasting] of this.lastingFires) {
       if (this.isFiresEdited(episode)) exe = withLastingFires(parsePe(exe), episode, lasting);
+    }
+    for (const [episode, names] of this.episodeNames) {
+      if (this.isNamesEdited(episode)) exe = withEpisodeNames(parsePe(exe), episode, names);
     }
     return exe;
   }
@@ -3172,6 +3243,11 @@ export class Editor {
     if (edit.fires) {
       const { before: old, after: now } = edit.fires;
       this.lastingFires.set(edit.episode, value === before ? old : now);
+      return;
+    }
+    if (edit.names) {
+      const { before: old, after: now } = edit.names;
+      this.episodeNames.set(edit.episode, value === before ? old : now);
       return;
     }
     if (edit.backdrop) {
@@ -3401,3 +3477,6 @@ export function placedTiles(
 
 /** Tiles by type, then state. */
 const byTile = (a: number, b: number) => (a & 0xff) - (b & 0xff) || a - b;
+
+const sameNames = (a: EpisodeNames, b: EpisodeNames) =>
+  a.folder === b.folder && a.highScores === b.highScores && a.saves === b.saves;

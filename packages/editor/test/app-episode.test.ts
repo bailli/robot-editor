@@ -717,7 +717,7 @@ test("the Episode tab writes the start screen's texts and pictures, undoably; th
   );
   // the preview follows the draft
   await expect.element(screen.getByText(/den\nWald zum Hafen\./)).toBeVisible();
-  await screen.getByRole("button", { name: "Apply" }).click();
+  await screen.getByRole("button", { name: "Apply" }).first().click();
   expect(app.editor?.startScreenText(0, "de")).toMatchObject({
     title: "ROBOT Inselbahn",
     button: "Die Inselbahn",
@@ -727,8 +727,8 @@ test("the Episode tab writes the start screen's texts and pictures, undoably; th
   // a line the button cannot hold: refused before it is written
   await userEvent.fill(screen.getByLabelText("Second line"), "x;y");
   await expect.element(screen.getByText(/Cannot write it/)).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
-  await screen.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(screen.getByRole("button", { name: "Apply" }).first()).toBeDisabled();
+  await screen.getByRole("button", { name: "Cancel" }).first().click();
   await expect.element(screen.getByLabelText("Second line")).toHaveValue("");
   // the panel picture from the room, from cell (2, 3) on; the button's lettering filled away
   await userEvent.fill(
@@ -757,6 +757,25 @@ test("the Episode tab writes the start screen's texts and pictures, undoably; th
   await screen.getByRole("button", { name: "Fill" }).nth(1).click();
   expect(app.editor?.picture(9018).pixels[20 * 130 + 60]).toBe(16);
   expect(tab("episode").title).toMatch(/the start screen edited/);
+  // the episode's own folder for high scores and saves
+  await expect.element(screen.getByLabelText("Folder")).toHaveValue("ROBOT Junior");
+  await userEvent.fill(screen.getByLabelText("Folder"), "Inselbahn?");
+  await expect.element(screen.getByText(/Cannot write them/)).toBeVisible();
+  await userEvent.fill(screen.getByLabelText("Folder"), "Die Inselbahn");
+  await userEvent.fill(screen.getByLabelText("High scores"), "INSEL.ROB");
+  await screen.getByRole("button", { name: "Apply" }).nth(1).click();
+  expect(app.editor?.names(0)).toEqual({
+    folder: "Die Inselbahn",
+    highScores: "INSEL.ROB",
+    saves: "SVJ",
+  });
+  await expect.element(screen.getByText("Files (edited)")).toBeVisible();
+  const named = parseMod(app.saveMod() ?? "");
+  expect(named.changes.names).toEqual([
+    { episode: 0, folder: "Die Inselbahn", highScores: "INSEL.ROB", saves: "SVJ" },
+  ]);
+  app.undo();
+  await expect.element(screen.getByLabelText("Folder")).toHaveValue("ROBOT Junior");
   const saved = parseMod(app.saveMod() ?? "");
   expect(saved.changes.texts.map((t) => `${t.resource}:${t.entry}`)).toEqual(["9900:1000"]);
   expect(saved.changes.pictures.map((c) => c.id)).toEqual([9005, 9018]);

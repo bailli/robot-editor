@@ -2,6 +2,7 @@ import {
   BUTTON_BACKGROUND,
   BUTTON_LINE,
   DESCRIPTION_LINES,
+  type EpisodeNames,
   PANEL_LINE,
   type Picture,
   type PixelArea,
@@ -27,6 +28,10 @@ export interface StartScreenViewEvents {
   text(language: StartScreenLanguage, text: StartScreenText): boolean;
   /** The texts in a language back to the exe's (Editor.resetStartScreenText). */
   resetText(language: StartScreenLanguage): void;
+  /** Gives the episode other file names (Editor.setNames); false if refused. */
+  names(names: EpisodeNames): boolean;
+  /** The file names back to the exe's (Editor.resetNames). */
+  resetNames(): void;
   /** Picture `id` with an area of the shown room put in (Editor.pictureFromRoom). */
   fromRoom(id: number, from: PixelArea, at: { x: number; y: number }): void;
   /** Picture `id` with an area filled (Editor.fillPicture). */
@@ -60,6 +65,13 @@ export interface StartScreenContext {
   button: StartScreenPicture;
   /** The menu's palette (the panel picture's 16 colours). */
   palette: readonly Rgb[];
+  /** The episode's folder, high scores' file and saves' prefix as edited. */
+  names: EpisodeNames;
+  namesEdited: boolean;
+  /** Why the episode cannot have these names, undefined if it can. */
+  namesProblem: (names: EpisodeNames) => string | undefined;
+  /** The characters each name's slot holds. */
+  namesMost: Readonly<Record<keyof EpisodeNames, number>>;
   /** The cell picked in the shown room (else the episode's start cell). */
   cell: { x: number; y: number };
 }
@@ -146,6 +158,8 @@ export class StartScreenView {
   /** The draft by language and the texts it started from (follows undo while untouched). */
   private readonly drafts = new Map<StartScreenLanguage, { draft: Draft; basis: Draft }>();
   private readonly tools = new Map<Which, Tools>();
+  /** The file names typed and the names they started from. */
+  private namesDraft: { draft: EpisodeNames; basis: EpisodeNames } | undefined;
   private lastCell: string | undefined;
 
   constructor(events: StartScreenViewEvents) {
@@ -157,6 +171,7 @@ export class StartScreenView {
   reset(): void {
     this.drafts.clear();
     this.tools.clear();
+    this.namesDraft = undefined;
     this.lastCell = undefined;
   }
 
@@ -175,6 +190,10 @@ export class StartScreenView {
       ) {
         this.drafts.set(language, { draft: draftOf(text), basis: draftOf(text) });
       }
+    }
+    const names = this.namesDraft;
+    if (!names || (sameNames(names.draft, names.basis) && !sameNames(names.basis, context.names))) {
+      this.namesDraft = { draft: { ...context.names }, basis: { ...context.names } };
     }
     const cell = `${context.cell.x} ${context.cell.y}`;
     if (cell !== this.lastCell) {
@@ -212,6 +231,7 @@ export class StartScreenView {
       );
     } else nodes.push(...this.form(context, known.draft));
     nodes.push(...this.preview(context, known?.draft));
+    nodes.push(...this.files(context));
     nodes.push(...this.pictureTools(context, "panel"), ...this.pictureTools(context, "button"));
     nodes.push(
       note(
@@ -336,6 +356,83 @@ export class StartScreenView {
     for (const b of [cancel, original, apply]) b.dataset["key"] = b.textContent;
     bar.append(cancel, original, apply);
     nodes.push(bar);
+    return nodes;
+  }
+
+  /** The episode's names for its files: the folder, the high scores, the saves' prefix. */
+  private files(context: StartScreenContext): Node[] {
+    const draft = this.namesDraft?.draft ?? context.names;
+    const head = element(
+      "h4",
+      "start-screen-picture-head",
+      `Files${context.namesEdited ? " (edited)" : ""}`,
+    );
+    head.dataset["key"] = "files head";
+    const field = (key: keyof EpisodeNames, label: string, title: string) => {
+      const input = element("input", "record-field start-screen-line");
+      input.maxLength = context.namesMost[key];
+      input.value = draft[key];
+      input.spellcheck = false;
+      input.setAttribute("aria-label", label);
+      input.addEventListener("input", () => {
+        if (this.namesDraft) this.namesDraft.draft[key] = input.value;
+        this.refresh();
+      });
+      const row = labelled(`names ${key}`, label, input);
+      row.title = `${title} (${context.namesMost[key]} characters)`;
+      return row;
+    };
+    const changed = !sameNames(draft, context.names);
+    const problem = changed ? context.namesProblem(draft) : undefined;
+    const nodes: Node[] = [
+      head,
+      field(
+        "folder",
+        "Folder",
+        "The episode’s folder next to the game, holding Saves\\ with its high scores and saved games",
+      ),
+      field(
+        "highScores",
+        "High scores",
+        "The high scores’ file in the folder’s Saves\\ (a DOS name, 8.3)",
+      ),
+      field("saves", "Saves’ prefix", "The start of the saved games’ names, letters and digits"),
+    ];
+    if (problem) {
+      const shown = note("names problem", `Cannot write them: ${problem}.`);
+      shown.classList.add("error");
+      nodes.push(shown);
+    }
+    const cancel = button("Cancel", "Drop the names typed", () => {
+      const now = this.context?.names;
+      if (this.namesDraft && now) this.namesDraft.draft = { ...now };
+      this.refresh();
+    });
+    cancel.disabled = !changed;
+    const original = button("Original", "The names as the exe has them", () => {
+      this.namesDraft = undefined;
+      this.events.resetNames();
+    });
+    original.disabled = !context.namesEdited;
+    const apply = button("Apply", "Write the names", () => {
+      const now = this.namesDraft;
+      if (!now || !this.events.names({ ...now.draft })) return;
+      this.namesDraft = undefined;
+      this.refresh();
+    });
+    apply.classList.add("primary");
+    apply.disabled = !changed || problem !== undefined;
+    const bar = element("div", "start-bar");
+    bar.dataset["key"] = "names actions";
+    for (const b of [cancel, original, apply]) b.dataset["key"] = b.textContent;
+    bar.append(cancel, original, apply);
+    nodes.push(
+      bar,
+      note(
+        "names hint",
+        "Another folder keeps the episode’s high scores and saved games apart from the original’s.",
+      ),
+    );
     return nodes;
   }
 
@@ -569,6 +666,9 @@ function colourSelect(
   field.value = String(value);
   return field;
 }
+
+const sameNames = (a: EpisodeNames, b: EpisodeNames) =>
+  a.folder === b.folder && a.highScores === b.highScores && a.saves === b.saves;
 
 function labelled(key: string, text: string, control: HTMLElement): HTMLElement {
   const row = element("label", "record-row");

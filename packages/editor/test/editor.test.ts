@@ -1942,6 +1942,30 @@ describe("Editor and the start screen", () => {
     expect(editor.saveMod().changes.texts).toEqual([]);
   });
 
+  test("the episode's folder, high scores and saves' prefix, as one step", () => {
+    const editor = new Editor(game);
+    const junior = { folder: "ROBOT Junior", highScores: "WINNERJ.ROB", saves: "SVJ" };
+    expect(editor.names(0)).toEqual(junior);
+    expect(editor.namesMost(0)).toEqual({ folder: 15, highScores: 11, saves: 3 });
+    const names = { folder: "Die Inselbahn", highScores: "INSEL.ROB", saves: "SVI" };
+    expect(editor.setNames(0, 43, names)?.names).toEqual({ before: junior, after: names });
+    expect(editor.setNames(0, 43, names)).toBeUndefined();
+    expect(editor.isNamesEdited(0)).toBe(true);
+    expect(() => editor.setNames(0, 43, { ...names, folder: "Die Inselbahn 2026" })).toThrow(
+      /15 fit/,
+    );
+    const mod = editor.saveMod();
+    expect(mod.changes.names).toEqual([{ episode: 0, ...names }]);
+    expect(new Editor(game, mod).names(0)).toEqual(names);
+    expect(new Editor(new Game(editor.save())).names(0)).toEqual(names);
+    editor.undo();
+    expect(editor.names(0)).toEqual(junior);
+    expect(editor.saveMod().changes.names).toEqual([]);
+    editor.redo();
+    editor.resetNames(0, 43);
+    expect(editor.isNamesEdited(0)).toBe(false);
+  });
+
   test("its pictures: from a room, filled, imported, saved into exe and mod, undone", () => {
     const editor = new Editor(game);
     const { panel, button } = editor.startScreenPictures(0);
