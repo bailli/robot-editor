@@ -1,5 +1,6 @@
 import {
   BACKDROP_CLASS,
+  BUTTON_BACKGROUND,
   type BackdropRule,
   CLASS_NEEDS,
   CODE_LOOKUP_CLASSES,
@@ -36,6 +37,8 @@ import {
   NAMED_ROOMS,
   NO_CHANGES,
   OPPOSITE,
+  type Picture,
+  type PixelArea,
   ROOM_CELLS,
   ROOM_HEIGHT,
   ROOM_NAME_ENTRY,
@@ -46,7 +49,11 @@ import {
   type RoomName,
   type RoomSettings,
   type RoomTag,
+  SCREEN_WIDTH,
   STAIRS_CLASS,
+  START_SCREEN_TEXTS,
+  type StartScreenLanguage,
+  type StartScreenText,
   type TextChange,
   type Texts,
   type TileTypesChange,
@@ -64,13 +71,18 @@ import {
   freeEventEntries,
   freeTileTypes,
   hasLastingFires,
+  indexedPixels,
   kitChanges,
   kitExample,
   movedRecord,
   nameRoom,
   packageTypes,
+  parsePcx,
   parsePe,
+  parseStartScreen,
   parseTexts,
+  pcxBytes,
+  pixelsProblem,
   planKit,
   readBackdropRule,
   readDealer,
@@ -83,6 +95,8 @@ import {
   recordCell,
   recordCellOffsets,
   renderCell,
+  renderRoom,
+  replaceResource,
   roomCells,
   roomChanges,
   roomCircuitStairs,
@@ -95,12 +109,18 @@ import {
   roomTextLength,
   roomTileTypes,
   sameDealer,
+  samePixels,
   scanScript,
   scriptPlacedObjects,
   sha256,
+  startScreenEntry,
+  startScreenPictures,
+  startScreenProblem,
+  startScreenVariants,
   textChanges,
   textEntryProblem,
   textsId,
+  withArea,
   withBackdropRule,
   withConsole,
   withDealer,
@@ -108,7 +128,9 @@ import {
   withEpisodeFlags,
   withEpisodeStart,
   withExitMode,
+  withFill,
   withLastingFires,
+  withPixels,
   withRoom255Ending,
   withRoomChanges,
   withRoomScript,
@@ -189,6 +211,8 @@ export interface Edit {
   ending?: { before: boolean; after: boolean };
   /** Whether the episode's fires burn until put out, before and after. */
   fires?: { before: boolean; after: boolean };
+  /** A picture (PCXBITMAP id) before and after (the start screen's). */
+  picture?: { id: number; before: Picture; after: Picture };
   /** What the base adds to the exe as loaded, and the edited texts, before and after. */
   base?: {
     before: BaseChanges;
@@ -584,6 +608,9 @@ export class Editor {
   private readonly diagonals = new Map<number, boolean>();
   private readonly endings = new Map<number, boolean>();
   private readonly lastingFires = new Map<number, boolean>();
+  /** Edited pictures by PCXBITMAP id, and the exe's as read. */
+  private readonly pictures = new Map<number, Picture>();
+  private readonly basePictures = new Map<number, Picture>();
   private readonly undoStack: Edit[] = [];
   private readonly redoStack: Edit[] = [];
   private stroke: Edit | undefined;
@@ -620,7 +647,7 @@ export class Editor {
       return;
     }
     const { music, tileTypes, events, code, copyTexts, start, rooms, texts, dealer } = mod.changes;
-    const { rucksack, flags, backdrop, moves, ending, fires } = mod.changes;
+    const { rucksack, flags, backdrop, moves, ending, fires, pictures } = mod.changes;
     if (mod.base !== this.pristineHash) throw new ModError("base: the mod is for another exe");
     this.mod = { name: mod.name, author: mod.author, description: mod.description };
     this.modded = true;
@@ -655,6 +682,17 @@ export class Editor {
     for (const c of moves) this.diagonals.set(c.episode, c.diagonal);
     for (const c of ending) this.endings.set(c.episode, c.room255);
     for (const c of fires) this.lastingFires.set(c.episode, c.lasting);
+    for (const { id, pcx } of pictures) {
+      const picture = parsePcx(pcx);
+      const base = this.basePicture(id);
+      if (
+        picture.width !== base.width ||
+        picture.height !== base.height ||
+        picture.bits !== base.bits
+      )
+        throw new RangeError(`picture ${id}: not of the size and colours of the exe's`);
+      this.pictures.set(id, picture);
+    }
     // pieces nothing plays were copied by themselves: they stay (copyMusic)
     const kept = music.flatMap(({ episode, pieces }) => {
       const named = new Set(this.musicUses(episode, this.changes).map(([piece]) => piece));
@@ -1400,7 +1438,9 @@ export class Editor {
     entry: number,
     variants: readonly string[] | undefined,
   ): string | undefined {
-    if (!this.textResources(episode).includes(resource))
+    const startScreen =
+      Object.values(START_SCREEN_TEXTS).includes(resource) && entry === startScreenEntry(episode);
+    if (!this.textResources(episode).includes(resource) && !startScreen)
       return `the episode has no text resource ${resource}`;
     if (!Number.isInteger(entry) || entry < 0 || entry > MAX_TEXT_ENTRY)
       return `text numbers go from 0 to ${MAX_TEXT_ENTRY}`;
@@ -1923,6 +1963,188 @@ export class Editor {
   isFiresEdited(episode: number): boolean {
     const lasting = this.lastingFires.get(episode);
     return lasting !== undefined && lasting !== hasLastingFires(this.game.image, episode);
+  }
+
+  /** The PCXBITMAP ids of the episode's panel and button pictures on the start screen. */
+  startScreenPictures(episode: number): { panel: number; button: number } {
+    return startScreenPictures(this.game.image, episode);
+  }
+
+  /** The episode's texts on the start screen as edited, undefined if not as the originals' are laid out. */
+  startScreenText(episode: number, language: StartScreenLanguage): StartScreenText | undefined {
+    const variants = this.textEntry(START_SCREEN_TEXTS[language], startScreenEntry(episode));
+    return variants && parseStartScreen(variants);
+  }
+
+  /** Whether the episode's texts on the start screen differ from the base's. */
+  isStartScreenTextEdited(episode: number, language: StartScreenLanguage): boolean {
+    return (
+      this.textState(START_SCREEN_TEXTS[language], startScreenEntry(episode))?.written === true
+    );
+  }
+
+  /**
+   * Writes the episode's button and panel texts on the start screen (entry 1000 +
+   * episode of 9900 or 9901): one undo step (shown in room `room`), undefined if they stay
+   * as they are. Lines are trimmed, empty description lines at the end left out. Throws a
+   * RangeError for texts the start screen cannot show (startScreenProblem) or store.
+   */
+  setStartScreenText(
+    episode: number,
+    room: number,
+    language: StartScreenLanguage,
+    text: StartScreenText,
+  ): Edit | undefined {
+    const description = text.description.map((l) => l.trim());
+    while (description.at(-1) === "") description.pop();
+    const clean: StartScreenText = {
+      ...text,
+      title: text.title.trim(),
+      subtitle: text.subtitle.trim(),
+      button: text.button.trim(),
+      description,
+    };
+    const problem = startScreenProblem(clean);
+    if (problem) throw new RangeError(problem);
+    const [resource, entry] = [START_SCREEN_TEXTS[language], startScreenEntry(episode)];
+    return this.setText(episode, room, resource, entry, startScreenVariants(clean));
+  }
+
+  /** The episode's start screen texts back to the base's: one undo step, undefined if they are. */
+  resetStartScreenText(
+    episode: number,
+    room: number,
+    language: StartScreenLanguage,
+  ): Edit | undefined {
+    const [resource, entry] = [START_SCREEN_TEXTS[language], startScreenEntry(episode)];
+    const base = this.textState(resource, entry)?.base;
+    return base && this.setText(episode, room, resource, entry, base);
+  }
+
+  /** A picture back to the exe's: one undo step, undefined if it is. */
+  resetPicture(episode: number, room: number, id: number): Edit | undefined {
+    return this.setPicture(episode, room, id, this.basePicture(id).pixels);
+  }
+
+  /** A picture (PCXBITMAP id) as the exe has it; throws if it has none. */
+  basePicture(id: number): Picture {
+    let picture = this.basePictures.get(id);
+    if (!picture) {
+      // the mods' base kinds change no pictures: the pristine exe's are the base's
+      picture = parsePcx(this.pristine.resource("PCXBITMAP", id).data);
+      this.basePictures.set(id, picture);
+    }
+    return picture;
+  }
+
+  /** A picture as edited. */
+  picture(id: number): Picture {
+    return this.pictures.get(id) ?? this.basePicture(id);
+  }
+
+  isPictureEdited(id: number): boolean {
+    const picture = this.pictures.get(id);
+    return picture !== undefined && !samePixels(picture, this.basePicture(id));
+  }
+
+  /**
+   * The colours a picture's pixels may have: its 16, an 8-bit one's (the start screen's
+   * buttons) also BUTTON_BACKGROUND, the pink the game leaves out.
+   */
+  pictureColours(id: number): number {
+    return this.picture(id).bits === 8 ? BUTTON_BACKGROUND + 1 : 16;
+  }
+
+  /**
+   * Gives picture `id` other pixels (palette indices, row by row): one undo step (shown
+   * in room `room` of the episode), undefined if they are the same. Throws a RangeError
+   * for the wrong number of pixels or colours past pictureColours.
+   */
+  setPicture(episode: number, room: number, id: number, pixels: Uint8Array): Edit | undefined {
+    this.endStroke();
+    const old = this.picture(id);
+    const problem = pixelsProblem(old, pixels);
+    if (problem) throw new RangeError(problem);
+    const most = this.pictureColours(id);
+    if (pixels.some((p) => p >= most))
+      throw new RangeError(`a picture's colours go from 0 to ${most - 1}`);
+    const now = withPixels(old, pixels);
+    if (samePixels(old, now)) return undefined;
+    const step: Edit = {
+      episode,
+      room,
+      layer: "base",
+      changes: [],
+      picture: { id, before: old, after: now },
+    };
+    this.apply(step, after);
+    this.push(step);
+    return step;
+  }
+
+  /** Picture `id` with the area `from` of room `room` (as drawn: 16 × 12 pixels a cell) put at `at`. */
+  pictureFromRoom(
+    episode: number,
+    room: number,
+    id: number,
+    from: PixelArea,
+    at: { x: number; y: number } = { x: 0, y: 0 },
+  ): Edit | undefined {
+    const picture = this.picture(id);
+    const pixels = withArea(
+      picture.pixels,
+      picture.width,
+      this.roomPixels(episode, room),
+      SCREEN_WIDTH,
+      from,
+      at,
+    );
+    return this.setPicture(episode, room, id, pixels);
+  }
+
+  /** Picture `id` with the area filled with colour `colour` (see pictureColours). */
+  fillPicture(
+    episode: number,
+    room: number,
+    id: number,
+    area: PixelArea,
+    colour: number,
+  ): Edit | undefined {
+    const picture = this.picture(id);
+    return this.setPicture(
+      episode,
+      room,
+      id,
+      withFill(picture.pixels, picture.width, area, colour),
+    );
+  }
+
+  /**
+   * Picture `id` from an RGBA image of its size (a PNG drawn elsewhere): each pixel the
+   * nearest of its colours, a transparent one the buttons' background.
+   */
+  importPicture(
+    episode: number,
+    room: number,
+    id: number,
+    image: { width: number; height: number; data: Uint8Array | Uint8ClampedArray },
+  ): Edit | undefined {
+    const picture = this.picture(id);
+    if (image.width !== picture.width || image.height !== picture.height)
+      throw new RangeError(
+        `the image is ${image.width} × ${image.height}, the picture ${picture.width} × ${picture.height}`,
+      );
+    const colours = this.pictureColours(id);
+    const transparent = picture.bits === 8 ? BUTTON_BACKGROUND : undefined;
+    const pixels = indexedPixels(image.data, picture.palette, colours, transparent);
+    return this.setPicture(episode, room, id, pixels);
+  }
+
+  /** A room as drawn (palette indices, SCREEN_WIDTH × SCREEN_HEIGHT), its backdrop behind. */
+  roomPixels(episode: number, id: number): Uint8Array {
+    const room = this.room(episode, id);
+    const { objects, classes } = this.game.episode(episode);
+    return renderRoom(room, objects, classes, this.backdropOf(episode, room));
   }
 
   /** The room drawn behind a room of the episode (backdropRoom, by the edited rule). */
@@ -2753,6 +2975,9 @@ export class Editor {
     const fires = [...this.lastingFires]
       .filter(([episode]) => this.isFiresEdited(episode))
       .map(([episode, lasting]) => ({ episode, lasting }));
+    const pictures = [...this.pictures]
+      .filter(([id]) => this.isPictureEdited(id))
+      .map(([id, picture]) => ({ id, pcx: pcxBytes(picture) }));
     const mod: Mod = {
       ...this.mod,
       base: this.pristineHash,
@@ -2772,6 +2997,7 @@ export class Editor {
         moves,
         ending,
         fires,
+        pictures,
       },
     };
     checkMod(mod);
@@ -2811,6 +3037,11 @@ export class Editor {
     }
     for (const [id, text] of this.texts) {
       if (text !== this.game.textSource(id)) exe = new Game(exe).withText(id, text);
+    }
+    for (const [id, picture] of this.pictures) {
+      if (!this.isPictureEdited(id)) continue;
+      const game = new Game(exe);
+      exe = replaceResource(game.image, game.resource("PCXBITMAP", id), pcxBytes(picture));
     }
     return this.withSettings(exe);
   }
@@ -2895,6 +3126,11 @@ export class Editor {
     }
     if (edit.text) {
       this.texts.set(edit.text.id, value === before ? edit.text.before : edit.text.after);
+      return;
+    }
+    if (edit.picture) {
+      const { id, before: old, after: now } = edit.picture;
+      this.pictures.set(id, value === before ? old : now);
       return;
     }
     if (edit.dealer) {

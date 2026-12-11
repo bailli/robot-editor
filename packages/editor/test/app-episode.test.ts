@@ -700,3 +700,75 @@ test("II's own types: replaced by a copy where nothing holds on to them, with a 
   await expect.element(types.getByText(/0x5d ← Junior .* \(replaces /)).toBeVisible();
   await expect.element(types.getByRole("button", { name: /its own class back/ })).toBeVisible();
 });
+
+test("the Episode tab writes the start screen's texts and pictures, undoably; the mod keeps them", async () => {
+  app.showEpisode(0, 43);
+  await page.getByRole("tab", { name: "Episode" }).click();
+  const screen = page.getByRole("region", { name: "Start screen" });
+  await expect.element(screen.getByLabelText("Title")).toHaveValue("ROBOT Junior");
+  await expect
+    .element(screen.getByText("6 of 8 description lines", { exact: false }))
+    .toBeVisible();
+  await userEvent.fill(screen.getByLabelText("Title"), "ROBOT Inselbahn");
+  await userEvent.fill(screen.getByLabelText("Button’s line"), "Die Inselbahn");
+  await userEvent.fill(
+    screen.getByLabelText("Description"),
+    "Die kleine Inselbahn fährt durch den Wald zum Hafen.",
+  );
+  // the preview follows the draft
+  await expect.element(screen.getByText(/den\nWald zum Hafen\./)).toBeVisible();
+  await screen.getByRole("button", { name: "Apply" }).click();
+  expect(app.editor?.startScreenText(0, "de")).toMatchObject({
+    title: "ROBOT Inselbahn",
+    button: "Die Inselbahn",
+    description: ["Die kleine Inselbahn fährt durch den", "Wald zum Hafen."],
+  });
+  expect(app.editor?.isStartScreenTextEdited(0, "en")).toBe(false);
+  // a line the button cannot hold: refused before it is written
+  await userEvent.fill(screen.getByLabelText("Second line"), "x;y");
+  await expect.element(screen.getByText(/Cannot write it/)).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(screen.getByLabelText("Second line")).toHaveValue("");
+  // the panel picture from the room, from cell (2, 3) on; the button's lettering filled away
+  await userEvent.fill(
+    screen.getByLabelText("Panel picture: the room cell at the area's top left: x"),
+    "2",
+  );
+  await userEvent.keyboard("{Enter}");
+  await userEvent.fill(
+    screen.getByLabelText("Panel picture: the room cell at the area's top left: y"),
+    "3",
+  );
+  await userEvent.keyboard("{Enter}");
+  await screen.getByRole("button", { name: "From room" }).first().click();
+  const room = app.editor?.roomPixels(0, 43) ?? new Uint8Array();
+  expect(app.editor?.picture(9005).pixels[0]).toBe(room[36 * SCREEN_WIDTH + 32]);
+  await expect.element(screen.getByText("Panel picture 9005 (300 × 120) (edited)")).toBeVisible();
+  for (const [label, value] of [
+    ["x in the picture", "34"],
+    ["y in the picture", "16"],
+    ["width", "96"],
+    ["height", "16"],
+  ] as const) {
+    await userEvent.fill(screen.getByLabelText(`Button picture: ${label}`), value);
+    await userEvent.keyboard("{Enter}");
+  }
+  await screen.getByRole("button", { name: "Fill" }).nth(1).click();
+  expect(app.editor?.picture(9018).pixels[20 * 130 + 60]).toBe(16);
+  expect(tab("episode").title).toMatch(/the start screen edited/);
+  const saved = parseMod(app.saveMod() ?? "");
+  expect(saved.changes.texts.map((t) => `${t.resource}:${t.entry}`)).toEqual(["9900:1000"]);
+  expect(saved.changes.pictures.map((c) => c.id)).toEqual([9005, 9018]);
+  app.undo();
+  app.undo();
+  await expect.element(screen.getByText("Panel picture 9005 (300 × 120)")).toBeVisible();
+  await screen.getByRole("button", { name: "Original" }).first().click();
+  await expect.element(screen.getByLabelText("Title")).toHaveValue("ROBOT Junior");
+  expect(app.editor?.isStartScreenTextEdited(0, "de")).toBe(false);
+  // English: its own texts
+  await userEvent.selectOptions(screen.getByLabelText("Language"), "en");
+  await expect
+    .element(screen.getByLabelText("Description"))
+    .toHaveValue(expect.stringContaining("This short ROBOT episode") as string);
+});

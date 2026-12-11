@@ -28,6 +28,7 @@ import {
   type RoomActor,
   SCRIPT_EVENTS,
   START_ROOMS,
+  START_SCREEN_TEXTS,
   type Shape,
   TILE_TYPES,
   actorKindClass,
@@ -82,6 +83,9 @@ import {
   scriptDoc,
   scriptFunctionDoc,
   scriptTextVariants,
+  startScreenEntry,
+  startScreenProblem,
+  startScreenVariants,
   textsId,
 } from "@robot/formats";
 
@@ -141,6 +145,7 @@ import {
 import { type ScriptDraft, type ScriptName, ScriptView } from "./script-view.ts";
 import { type SettingsContext, SettingsView } from "./settings-view.ts";
 import { SidePanel } from "./side-panel.ts";
+import { StartScreenView } from "./start-screen-view.ts";
 import { TextsView } from "./texts-view.ts";
 import { TileNames } from "./tile-info.ts";
 import { TileTypesView } from "./tile-types-view.ts";
@@ -694,6 +699,38 @@ export class App {
       this.showRoom(this.roomId);
     },
   });
+  readonly startScreenView = new StartScreenView({
+    text: (language, text) => {
+      try {
+        this.need().setStartScreenText(this.episode, this.roomId, language, text);
+      } catch (error) {
+        this.setStatus(`Cannot write the start screen's texts: ${message(error)}`, true);
+        return false;
+      }
+      this.refreshEpisodeTab();
+      this.refreshButtons();
+      this.setStatus("The start screen's texts written");
+      return true;
+    },
+    resetText: (language) => {
+      this.editEpisode(() => this.need().resetStartScreenText(this.episode, this.roomId, language));
+    },
+    fromRoom: (id, from, at) => {
+      this.editEpisode(() => this.need().pictureFromRoom(this.episode, this.roomId, id, from, at));
+    },
+    fill: (id, area, colour) => {
+      this.editEpisode(() => this.need().fillPicture(this.episode, this.roomId, id, area, colour));
+    },
+    import: (id, image) => {
+      this.editEpisode(() => this.need().importPicture(this.episode, this.roomId, id, image));
+    },
+    resetPicture: (id) => {
+      this.editEpisode(() => this.need().resetPicture(this.episode, this.roomId, id));
+    },
+    refuse: (text) => {
+      this.setStatus(text, true);
+    },
+  });
   readonly tileTypesView = new TileTypesView({
     copy: (to, source) => {
       this.rebaseAction(
@@ -869,7 +906,13 @@ export class App {
       {
         name: "episode",
         label: "Episode",
-        content: h("div", {}, this.episodeView.element, this.dealerView.element),
+        content: h(
+          "div",
+          {},
+          this.episodeView.element,
+          this.startScreenView.element,
+          this.dealerView.element,
+        ),
       },
       // what comes from other episodes: kits, and the copies they and the player make
       {
@@ -1448,7 +1491,7 @@ export class App {
     this.editor = editor;
     this.scriptView.dropDrafts(drafts);
     const views = [this.tileTypesView, this.eventsView, this.musicView, this.kitsView];
-    for (const view of [...views, this.textsView]) view.reset();
+    for (const view of [...views, this.textsView, this.startScreenView]) view.reset();
     this.recentTiles.clear();
     this.caches.clear();
     this.stopPasting();
@@ -3204,6 +3247,46 @@ export class App {
       read: (va, length) => editor.codeBytes(va, length),
       problem: (va, bytes) => editor.codeProblem(va, bytes),
     });
+    const pictures = editor.startScreenPictures(this.episode);
+    const picture = (id: number) => ({
+      id,
+      picture: editor.picture(id),
+      edited: editor.isPictureEdited(id),
+      colours: editor.pictureColours(id),
+    });
+    const picked = this.pickedCell();
+    const panel = picture(pictures.panel);
+    this.startScreenView.show({
+      episode: this.episode,
+      texts: {
+        de: editor.startScreenText(this.episode, "de"),
+        en: editor.startScreenText(this.episode, "en"),
+      },
+      edited: {
+        de: editor.isStartScreenTextEdited(this.episode, "de"),
+        en: editor.isStartScreenTextEdited(this.episode, "en"),
+      },
+      problem: (language, text) =>
+        startScreenProblem(text) ??
+        editor.textWriteProblem(
+          this.episode,
+          START_SCREEN_TEXTS[language],
+          startScreenEntry(this.episode),
+          startScreenVariants(text),
+        ),
+      panel,
+      button: picture(pictures.button),
+      palette: panel.picture.palette.slice(0, 16),
+      cell:
+        picked === undefined
+          ? { x: 0, y: 1 }
+          : { x: picked % ROOM_WIDTH, y: Math.floor(picked / ROOM_WIDTH) },
+    });
+    const startScreenEdited =
+      panel.edited ||
+      editor.isPictureEdited(pictures.button) ||
+      editor.isStartScreenTextEdited(this.episode, "de") ||
+      editor.isStartScreenTextEdited(this.episode, "en");
     const dealer = editor.dealer(this.episode);
     const dealerEdited = editor.isDealerEdited(this.episode);
     const settingsEdited =
@@ -3213,7 +3296,8 @@ export class App {
       editor.isDiagonalEdited(this.episode) ||
       editor.isEndingEdited(this.episode) ||
       editor.isFiresEdited(this.episode);
-    const edited = dealerEdited || settingsEdited || editor.isStartEdited(this.episode);
+    const edited =
+      dealerEdited || settingsEdited || startScreenEdited || editor.isStartEdited(this.episode);
     this.dealerView.show({
       episode: EPISODE_NAMES[this.episode] ?? `episode ${this.episode}`,
       dealer,
@@ -3235,6 +3319,7 @@ export class App {
       title: [
         `Starts in room ${start.room} at (${start.x}, ${start.y})${editor.isStartEdited(this.episode) ? " (edited)" : ""}`,
         `a rucksack of ${editor.rucksack(this.episode)}${settingsEdited ? ", settings edited" : ""}`,
+        ...(startScreenEdited ? ["the start screen edited"] : []),
         dealer
           ? `the dealer sells ${plural(dealer.goods.length, "good")}${dealerEdited ? " (edited)" : ""}`
           : "no dealer",

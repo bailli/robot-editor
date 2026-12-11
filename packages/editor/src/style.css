@@ -1997,3 +1997,92 @@ button.link {
   flex: none;
   padding: 0 5px;
 }
+
+/* the Episode tab's start screen: a preview of the button and the panel, the pictures' tools */
+.start-screen-panel {
+  width: 300px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: #000;
+  font:
+    13.5px/12px ui-monospace,
+    monospace;
+}
+
+.start-screen-bar {
+  height: 5px;
+}
+
+.start-screen-title {
+  overflow: hidden;
+  text-align: center;
+  white-space: pre;
+}
+
+.start-screen-title.bold {
+  font-weight: bold;
+}
+
+.start-screen-description {
+  min-height: 96px;
+  padding: 2px 0;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.start-screen-picture {
+  display: block;
+  image-rendering: pixelated;
+}
+
+.start-screen-button {
+  position: relative;
+  width: 260px;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 3px;
+  border: 1px solid var(--line);
+}
+
+.start-screen-button-line {
+  position: absolute;
+  top: 21px;
+  left: 38px;
+  color: #000;
+  font:
+    bold 12px/12px ui-monospace,
+    monospace;
+  white-space: pre;
+}
+
+.start-screen-picture-head {
+  margin: 4px 0 0;
+}
+
+.record-field.start-screen-line {
+  flex: 1;
+  min-width: 0;
+}
+
+.record-field.start-screen-number {
+  width: 6ch;
+}
+
+.start-screen-view .record-row {
+  flex-wrap: wrap;
+}
+
+.start-screen-actions {
+  flex-wrap: wrap;
+}
+
+.record-field.start-screen-description-field {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(40ch + 16px);
+  resize: vertical;
+}
+
+.record-label.start-screen-label {
+  flex: none;
+}

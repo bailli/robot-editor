@@ -1904,6 +1904,90 @@ describe("Editor and the episode's settings", () => {
   });
 });
 
+describe("Editor and the start screen", () => {
+  test("an episode's texts on the start screen, in both languages, as one step each", () => {
+    const editor = new Editor(game);
+    const junior = defined(editor.startScreenText(0, "de"), "Junior's panel");
+    expect([junior.title, junior.button]).toEqual(["ROBOT Junior", ""]);
+    const text = {
+      ...junior,
+      title: " ROBOT Inselbahn ",
+      button: "Die Inselbahn",
+      description: ["Eine Insel,", "eine Bahn.", "", ""],
+      background: 13,
+    };
+    expect(editor.setStartScreenText(0, 43, "de", text)?.text?.id).toBe(9900);
+    expect(editor.startScreenText(0, "de")).toEqual({
+      ...text,
+      title: "ROBOT Inselbahn",
+      description: ["Eine Insel,", "eine Bahn."],
+    });
+    expect(editor.isStartScreenTextEdited(0, "de")).toBe(true);
+    expect(editor.isStartScreenTextEdited(0, "en")).toBe(false);
+    expect(editor.setStartScreenText(0, 43, "de", text)).toBeUndefined();
+    expect(() =>
+      editor.setStartScreenText(0, 43, "en", { ...text, button: "x".repeat(28) }),
+    ).toThrow(/27 fit/);
+    expect(() =>
+      editor.setStartScreenText(0, 43, "en", { ...text, description: ["12: Uhr"] }),
+    ).toThrow(RangeError);
+    // only its own entry: another episode's is not written from here
+    expect(editor.textWriteProblem(0, 9900, 1001, ["x"])).toMatch(/no text resource 9900/);
+    const mod = editor.saveMod();
+    expect(mod.changes.texts.map((t) => `${t.resource}:${t.entry}`)).toEqual(["9900:1000"]);
+    expect(new Editor(game, mod).startScreenText(0, "de")?.title).toBe("ROBOT Inselbahn");
+    expect(new Game(editor.save()).texts(9900)?.entries.get(1000)?.[1]).toBe("Die Inselbahn");
+    editor.undo();
+    expect(editor.startScreenText(0, "de")).toEqual(junior);
+    expect(editor.saveMod().changes.texts).toEqual([]);
+  });
+
+  test("its pictures: from a room, filled, imported, saved into exe and mod, undone", () => {
+    const editor = new Editor(game);
+    const { panel, button } = editor.startScreenPictures(0);
+    expect([panel, button]).toEqual([9005, 9018]);
+    expect([editor.pictureColours(panel), editor.pictureColours(button)]).toEqual([16, 17]);
+    // the panel: room 43 from cell (2, 3) on, as drawn
+    editor.pictureFromRoom(0, 43, panel, { x: 32, y: 36, w: 300, h: 120 });
+    const room = editor.roomPixels(0, 43);
+    const picture = editor.picture(panel);
+    expect(picture.pixels[0]).toBe(room[36 * 640 + 32]);
+    expect(picture.pixels[119 * 300 + 299]).toBe(room[155 * 640 + 331]);
+    expect(editor.isPictureEdited(panel)).toBe(true);
+    // the button: "Junior" taken out, the pink background left
+    editor.fillPicture(0, 43, button, { x: 34, y: 16, w: 96, h: 16 }, 16);
+    expect(editor.picture(button).pixels[20 * 130 + 60]).toBe(16);
+    expect(() => editor.fillPicture(0, 43, panel, { x: 0, y: 0, w: 1, h: 1 }, 16)).toThrow(
+      RangeError,
+    );
+    // an image: red, and transparent the background
+    const data = new Uint8ClampedArray(130 * 32 * 4);
+    for (let i = 0; i < 130 * 32; i++) data.set(i < 130 ? [255, 0, 0, 255] : [0, 0, 0, 0], 4 * i);
+    const before = editor.picture(button);
+    editor.importPicture(0, 43, button, { width: 130, height: 32, data });
+    expect(editor.picture(button).pixels.slice(0, 131)).toEqual(
+      Uint8Array.from({ length: 131 }, (_, i) => (i < 130 ? 9 : 16)),
+    );
+    expect(() => editor.importPicture(0, 43, button, { width: 2, height: 2, data })).toThrow(
+      /130 × 32/,
+    );
+    editor.undo();
+    expect(editor.picture(button)).toEqual(before);
+    const mod = editor.saveMod();
+    expect(mod.changes.pictures.map((c) => c.id)).toEqual([9005, 9018]);
+    const exe = editor.save();
+    expect(firstDifference(applyMod(game.image, parseMod(modJson(mod))), exe)).toBe(-1);
+    const opened = new Editor(game, mod);
+    expect(opened.picture(panel).pixels).toEqual(picture.pixels);
+    expect(opened.saveMod().changes.pictures).toEqual(mod.changes.pictures);
+    editor.undo();
+    editor.undo();
+    expect([editor.isPictureEdited(panel), editor.isPictureEdited(button)]).toEqual([false, false]);
+    expect(editor.saveMod().changes.pictures).toEqual([]);
+    expect(firstDifference(editor.save(), game.image.data)).toBe(-1);
+  });
+});
+
 describe("Editor and the dealer", () => {
   const original = defined(readDealer(game.image, 1), "episode I's dealer");
   const cheaper = { goods: original.goods.with(0, { classId: 0x20, state: 0, price: 1 }), most: 6 };
